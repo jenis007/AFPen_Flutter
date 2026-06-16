@@ -1,0 +1,28 @@
+PODS:
+  - af_pen_flutter (1.0.0):
+    - Flutter
+  - Flutter (1.0.0)
+  - permission_handler_apple (9.4.8):
+    - Flutter
+
+DEPENDENCIES:
+  - af_pen_flutter (from `.symlinks/plugins/af_pen_flutter/ios`)
+  - Flutter (from `Flutter`)
+  - permission_handler_apple (from `.symlinks/plugins/permission_handler_apple/ios`)
+
+EXTERNAL SOURCES:
+  af_pen_flutter:
+    :path: ".symlinks/plugins/af_pen_flutter/ios"
+  Flutter:
+    :path: Flutter
+  permission_handler_apple:
+    :path: ".symlinks/plugins/permission_handler_apple/ios"
+
+SPEC CHECKSUMS:
+  af_pen_flutter: 1539834c2ce24260b9a500c6a9061348b96c8ef6
+  Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+  permission_handler_apple: 92d754bbaa7361d436db2d6c3c1c2a0fdcec462e
+
+PODFILE CHECKSUM: e0a3eee27ac0541f7db0eb9f5e88a0742a333aeb
+
+COCOAPODS: 1.16.2
