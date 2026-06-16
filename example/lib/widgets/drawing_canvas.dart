@@ -23,7 +23,13 @@ class _Stroke {
   final List<AfDot> dots;
   final int lineLevel;
   final bool usePressure;
-  _Stroke({required this.dots, required this.lineLevel, required this.usePressure});
+  final Color color;
+  _Stroke({
+    required this.dots,
+    required this.lineLevel,
+    required this.usePressure,
+    required this.color,
+  });
 }
 
 class _PressureSegment {
@@ -40,6 +46,7 @@ class DrawingCanvas extends StatefulWidget {
   final double paperHeight;
   final bool usePressure;
   final int lineLevel;
+  final Color color;
 
   const DrawingCanvas({
     super.key,
@@ -47,6 +54,7 @@ class DrawingCanvas extends StatefulWidget {
     this.paperHeight = 4961,
     this.usePressure = true,
     this.lineLevel = 3,
+    this.color = Colors.black,
   });
 
   @override
@@ -75,6 +83,8 @@ class DrawingCanvasState extends State<DrawingCanvas> {
   // ── Public API ────────────────────────────────────────────────────────
 
   /// Add a dot from the pen. Stores it on its natural page (dot.page).
+  /// Zone-tap dots (color/line-width changes) are filtered out upstream by
+  /// [AfPenController.dotStream], so every dot here is meant to be drawn.
   void addDot(AfDot dot) {
     final page = dot.page > 0 ? dot.page : 1;
     setState(() {
@@ -91,6 +101,7 @@ class DrawingCanvasState extends State<DrawingCanvas> {
           dots: List.from(_pageCurrentDots[page]!),
           lineLevel: widget.lineLevel,
           usePressure: widget.usePressure,
+          color: widget.color,
         ));
         _pageCurrentDots[page] = [];
       }
@@ -172,6 +183,7 @@ class DrawingCanvasState extends State<DrawingCanvas> {
                 scaleY: scaleY,
                 lineLevel: widget.lineLevel,
                 usePressure: widget.usePressure,
+                currentColor: widget.color,
               ),
             ),
           ),
@@ -284,6 +296,7 @@ class _CanvasPainter extends CustomPainter {
   final double scaleY;
   final int lineLevel;
   final bool usePressure;
+  final Color currentColor;
 
   _CanvasPainter({
     required this.strokes,
@@ -292,30 +305,31 @@ class _CanvasPainter extends CustomPainter {
     required this.scaleY,
     required this.lineLevel,
     required this.usePressure,
+    required this.currentColor,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     for (final stroke in strokes) {
-      _drawStroke(canvas, stroke.dots, stroke.usePressure, stroke.lineLevel);
+      _drawStroke(canvas, stroke.dots, stroke.usePressure, stroke.lineLevel, stroke.color);
     }
     if (currentDots.isNotEmpty) {
-      _drawStroke(canvas, currentDots, usePressure, lineLevel);
+      _drawStroke(canvas, currentDots, usePressure, lineLevel, currentColor);
     }
   }
 
   Offset _toCanvas(AfDot dot) => Offset(dot.x * scaleX, dot.y * scaleY);
 
-  void _drawPressureStroke(Canvas canvas, List<AfDot> dots, double baseSize) {
+  void _drawPressureStroke(Canvas canvas, List<AfDot> dots, double baseSize, Color color) {
     if (dots.length < 2) {
       if (dots.length == 1) {
         canvas.drawCircle(_toCanvas(dots.first), baseSize * 0.3,
-            Paint()..color = Colors.black);
+            Paint()..color = color);
       }
       return;
     }
     final paint = Paint()
-      ..color = Colors.black
+      ..color = color
       ..style = PaintingStyle.fill
       ..strokeCap = StrokeCap.round;
 
@@ -349,15 +363,15 @@ class _CanvasPainter extends CustomPainter {
     canvas.drawCircle(p2, w / 2, paint);
   }
 
-  void _drawBezierStroke(Canvas canvas, List<AfDot> dots, double strokeW) {
+  void _drawBezierStroke(Canvas canvas, List<AfDot> dots, double strokeW, Color color) {
     if (dots.isEmpty) return;
     if (dots.length < 2) {
       canvas.drawCircle(_toCanvas(dots.first), strokeW / 2,
-          Paint()..color = Colors.black..style = PaintingStyle.fill);
+          Paint()..color = color..style = PaintingStyle.fill);
       return;
     }
     final paint = Paint()
-      ..color = Colors.black
+      ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeW
       ..strokeCap = StrokeCap.round
@@ -411,12 +425,12 @@ class _CanvasPainter extends CustomPainter {
     canvas.drawPath(path, paint);
   }
 
-  void _drawStroke(Canvas canvas, List<AfDot> dots, bool pressure, int level) {
+  void _drawStroke(Canvas canvas, List<AfDot> dots, bool pressure, int level, Color color) {
     final baseSize = _lineWidthByLevel(level);
     if (pressure) {
-      _drawPressureStroke(canvas, dots, baseSize);
+      _drawPressureStroke(canvas, dots, baseSize, color);
     } else {
-      _drawBezierStroke(canvas, dots, baseSize);
+      _drawBezierStroke(canvas, dots, baseSize, color);
     }
   }
 

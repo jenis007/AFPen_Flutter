@@ -1,9 +1,11 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:af_pen_flutter/af_pen_flutter.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
+import 'package:path_provider/path_provider.dart';
 import '../widgets/drawing_canvas.dart';
+import '../widgets/default_pen_zones.dart';
 import 'device_list_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -19,6 +21,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   StreamSubscription<AfDot>? _dotSub;
   StreamSubscription<PenEvent>? _eventSub;
+  StreamSubscription<PenSettingEvent>? _penSettingSub;
 
   // ── State ──────────────────────────────────────────────────────────
   int _currentPage = 1;   // page the pen is currently writing on
@@ -46,14 +49,21 @@ class _HomeScreenState extends State<HomeScreen> {
   PaperSize _paperSize = PaperSize.a5;
   String _paperLabel = 'A5';
   bool _showDotLog = false;
+  Color _penColor = Colors.black; // updated when a printed color zone is tapped
 
-  final List<String> _logs = [];
-  final ScrollController _logScroll = ScrollController();
+  // ── Audio recording (triggered by printed action zones or the mic button) ──
+  final _recorder = AudioRecorder();
+  RecordState _recordState = RecordState.stop;
+
+  static const List<Color> _colorOptions = [Colors.black, Colors.red, Colors.blue];
 
   // ── Lifecycle ──────────────────────────────────────────────────────
   @override
   void initState() {
     super.initState();
+    _pen.setPenZones(defaultPenZones);
+    _pen.setCurrentColor(_penColor);
+    _pen.setCurrentLineLevel(_lineLevel);
     _listenEvents();
     _requestPermissions();
     // Trigger a rebuild after the canvas key is mounted so PageNavigatorOverlay can access the state
@@ -64,7 +74,8 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _dotSub?.cancel();
     _eventSub?.cancel();
-    _logScroll.dispose();
+    _penSettingSub?.cancel();
+    _recorder.dispose();
     super.dispose();
   }
 
@@ -84,6 +95,17 @@ class _HomeScreenState extends State<HomeScreen> {
           'bh=${dot.bookHeight.toInt()} bw=${dot.bookWidth.toInt()}',
         );
       }
+    });
+
+    _penSettingSub = _pen.penSettingStream.listen((setting) {
+      if (setting.color != null || setting.lineLevel != null) {
+        setState(() {
+          if (setting.color != null) _penColor = setting.color!;
+          if (setting.lineLevel != null) _lineLevel = setting.lineLevel!;
+        });
+        _addLog('Pen zone tapped: color=${setting.color} lineLevel=${setting.lineLevel}');
+      }
+      if (setting.action != null) _handlePenAction(setting.action!);
     });
 
     _eventSub = _pen.eventStream.listen((event) {
@@ -183,6 +205,45 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  // ── Recording (driven by printed action zones) ───────────────────────
+  Future<void> _handlePenAction(PenAction action) async {
+    switch (action) {
+      case PenAction.startRecording:
+        if (_recordState == RecordState.pause) {
+          await _recorder.resume();
+          setState(() => _recordState = RecordState.record);
+          _addLog('Recording resumed');
+        } else if (_recordState == RecordState.stop) {
+          await _startRecording();
+        }
+      case PenAction.pauseRecording:
+        if (_recordState == RecordState.record) {
+          await _recorder.pause();
+          setState(() => _recordState = RecordState.pause);
+          _addLog('Recording paused');
+        }
+      case PenAction.stopRecording:
+        if (_recordState != RecordState.stop) {
+          final path = await _recorder.stop();
+          setState(() => _recordState = RecordState.stop);
+          _addLog('Recording stopped → $path');
+        }
+    }
+  }
+
+  Future<void> _startRecording() async {
+    if (!await _recorder.hasPermission()) {
+      _addLog('Microphone permission denied');
+      return;
+    }
+    final dir = await getApplicationDocumentsDirectory();
+    final path =
+        '${dir.path}/afpen_recording_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(const RecordConfig(), path: path);
+    setState(() => _recordState = RecordState.record);
+    _addLog('Recording started → $path');
+  }
+
   Future<void> _loadConnectedInfo() async {
     final device = await _pen.getConnectedDevice();
     final fw = await _pen.getFirmwareVersion();
@@ -195,13 +256,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _addLog(String msg) {
     final now = TimeOfDay.now();
-    _logs.add('[${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}] $msg');
-    if (_logs.length > 200) _logs.removeAt(0);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_logScroll.hasClients) {
-        _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
-      }
-    });
+    debugPrint('[${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}] $msg');
   }
 
   Future<void> _requestPermissions() async {
@@ -210,6 +265,7 @@ class _HomeScreenState extends State<HomeScreen> {
       Permission.bluetoothScan,
       Permission.bluetoothConnect,
       Permission.locationWhenInUse,
+      Permission.microphone,
     ].request();
   }
 
@@ -245,7 +301,10 @@ class _HomeScreenState extends State<HomeScreen> {
           _pen.setPaperSize(size);
           _addLog('Paper size: $label');
         },
-        onLineLevel: (v) => setState(() => _lineLevel = v),
+        onLineLevel: (v) {
+          setState(() => _lineLevel = v);
+          _pen.setCurrentLineLevel(v);
+        },
         onPressure: (v) => setState(() => _usePressure = v),
         onJitter: (v) {
           setState(() => _jitter = v);
@@ -602,6 +661,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       paperHeight: _paperSize.height,
                       usePressure: _usePressure,
                       lineLevel: _lineLevel,
+                      color: _penColor,
                     ),
                   ),
                   // Page navigator — bottom-centre
@@ -627,44 +687,103 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
-          Expanded(
-            flex: 1,
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1A1A2E),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Text('LOG', style: TextStyle(color: Color(0xFF00FF88), fontSize: 10, fontWeight: FontWeight.bold)),
-                      const Spacer(),
-                      GestureDetector(
-                        onTap: () => setState(() => _logs.clear()),
-                        child: const Text('CLEAR', style: TextStyle(color: Colors.grey, fontSize: 10)),
-                      ),
-                    ],
-                  ),
-                  const Divider(color: Color(0xFF2A2A3E), height: 4),
-                  Expanded(
-                    child: ListView.builder(
-                      controller: _logScroll,
-                      itemCount: _logs.length,
-                      itemBuilder: (_, i) => Text(
-                        _logs[i],
-                        style: const TextStyle(color: Color(0xFF00FF88), fontSize: 10, fontFamily: 'monospace'),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          _buildBottomBar(),
         ],
+      ),
+    );
+  }
+
+  // ── Bottom bar — color swatches + mic ─────────────────────────────
+  Widget _buildBottomBar() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Row(
+        children: [
+          ..._colorOptions.map((c) => Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: _colorSwatch(c),
+              )),
+          const Spacer(),
+          _buildMicButton(),
+        ],
+      ),
+    );
+  }
+
+  Widget _colorSwatch(Color c) {
+    final selected = _penColor == c;
+    return GestureDetector(
+      onTap: () {
+        setState(() => _penColor = c);
+        _pen.setCurrentColor(c);
+        _addLog('Ink color set to $c');
+      },
+      child: Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: c,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: selected ? Colors.blueAccent : Colors.grey.shade400,
+            width: selected ? 3 : 1,
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Shares _handlePenAction with the printed paper zones, so the button and
+  // the paper always agree on what "start/pause/stop" means.
+  Widget _buildMicButton() {
+    late IconData icon;
+    late Color color;
+    late String tooltip;
+    switch (_recordState) {
+      case RecordState.record:
+        icon = Icons.pause;
+        color = Colors.red;
+        tooltip = 'Recording — tap to pause, long-press to stop';
+      case RecordState.pause:
+        icon = Icons.mic;
+        color = Colors.orange;
+        tooltip = 'Paused — tap to resume, long-press to stop';
+      default:
+        icon = Icons.mic_none;
+        color = Colors.grey.shade700;
+        tooltip = 'Tap to start recording';
+    }
+
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: () {
+          switch (_recordState) {
+            case RecordState.stop:
+              _handlePenAction(PenAction.startRecording);
+            case RecordState.record:
+              _handlePenAction(PenAction.pauseRecording);
+            case RecordState.pause:
+              _handlePenAction(PenAction.startRecording);
+          }
+        },
+        onLongPress: () {
+          if (_recordState != RecordState.stop) {
+            _handlePenAction(PenAction.stopRecording);
+          }
+        },
+        child: CircleAvatar(
+          radius: 18,
+          backgroundColor: color.withOpacity(0.15),
+          child: Icon(icon, color: color),
+        ),
       ),
     );
   }
@@ -798,6 +917,31 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: Row(
         children: [
+          Tooltip(
+            message: 'Current ink color',
+            child: Container(
+              width: 16,
+              height: 16,
+              margin: const EdgeInsets.only(right: 8),
+              decoration: BoxDecoration(
+                color: _penColor,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.grey.shade400),
+              ),
+            ),
+          ),
+          if (_recordState != RecordState.stop)
+            Tooltip(
+              message: _recordState == RecordState.record ? 'Recording' : 'Recording paused',
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Icon(
+                  Icons.fiber_manual_record,
+                  size: 14,
+                  color: _recordState == RecordState.record ? Colors.red : Colors.orange,
+                ),
+              ),
+            ),
           const Text('W:', style: TextStyle(fontSize: 11)),
           Expanded(
             child: Slider(
@@ -806,7 +950,10 @@ class _HomeScreenState extends State<HomeScreen> {
               max: 5,
               divisions: 4,
               label: 'L$_lineLevel',
-              onChanged: (v) => setState(() => _lineLevel = v.round()),
+              onChanged: (v) {
+                setState(() => _lineLevel = v.round());
+                _pen.setCurrentLineLevel(_lineLevel);
+              },
             ),
           ),
           ToggleButtons(
